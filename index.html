@@ -257,11 +257,24 @@ function parseAmount(s){
 }
 function money(c){ return (c/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function cur(c){ return esc(state.currency) + ' ' + money(c); }
-function monthName(ym){ var p = ym.split('-'); return new Date(+p[0], +p[1]-1, 1).toLocaleDateString('en-GB',{month:'long',year:'numeric'}); }
+function sd(){ return (state && state.startDay) || 1; }
+/* A period is keyed by the year-month it starts in. With start day 1 it is the calendar month. */
+function periodOf(date){ var p = date.split('-'), y = +p[0], m = +p[1], d = +p[2];
+  if(d < sd()){ m -= 1; if(m < 1){ m = 12; y -= 1; } } return y + '-' + pad(m); }
+function periodStart(ym){ var p = ym.split('-'); return new Date(+p[0], +p[1]-1, sd()); }
+function periodEnd(ym){ var p = ym.split('-'); return new Date(+p[0], +p[1], sd() - 1); }
+function periodDays(ym){ return Math.round((periodEnd(ym) - periodStart(ym)) / 864e5) + 1; }
+function monthName(ym){
+  if(sd() === 1){ var p = ym.split('-'); return new Date(+p[0], +p[1]-1, 1).toLocaleDateString('en-GB',{month:'long',year:'numeric'}); }
+  var a = periodStart(ym), b = periodEnd(ym), same = a.getFullYear() === b.getFullYear();
+  return a.toLocaleDateString('en-GB', same ? {day:'numeric',month:'short'} : {day:'numeric',month:'short',year:'numeric'}) + ' – ' + b.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+}
+function shortName(ym){ var p = ym.split('-'), a = new Date(+p[0], +p[1]-1, 1).toLocaleDateString('en-GB',{month:'short'});
+  return sd() === 1 ? a : periodStart(ym).toLocaleDateString('en-GB',{day:'numeric',month:'short'}); }
 function dayName(d){ var p = d.split('-'); return new Date(+p[0], +p[1]-1, +p[2]).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}); }
 
 function fresh(){
-  return { version:1, currency:'RM', lastExport:null, theme:'auto', budget:null,
+  return { version:1, currency:'RM', lastExport:null, theme:'auto', budget:null, startDay:1,
     categories: DEFAULT_CATS.map(function(n,i){ return {id:n.toLowerCase(), name:n, color:PALETTE[i === 6 ? 7 : i]}; }),
     entries: [] };
 }
@@ -272,6 +285,7 @@ function clean(d){
   if(typeof d.lastExport === 'string') out.lastExport = d.lastExport;
   if(d.theme === 'light' || d.theme === 'dark') out.theme = d.theme;
   if(Number.isInteger(d.budget) && d.budget > 0) out.budget = d.budget;
+  if(Number.isInteger(d.startDay) && d.startDay >= 1 && d.startDay <= 28) out.startDay = d.startDay;
   if(Array.isArray(d.categories)){
     var cats = d.categories.filter(function(c){ return c && typeof c.id === 'string' && typeof c.name === 'string' && c.name.trim(); })
       .map(function(c,i){ return {id:c.id, name:c.name.trim().slice(0,24), color:/^#[0-9a-f]{6}$/i.test(c.color||'') ? c.color : PALETTE[i % PALETTE.length], limit:(Number.isInteger(c.limit) && c.limit > 0) ? c.limit : null}; });
@@ -306,7 +320,7 @@ function applyTheme(){
 applyTheme();
 if(window.matchMedia){ try{ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme); }catch(e){} }
 var tab = 'add';
-var cursor = today().slice(0,7);
+var cursor = periodOf(today());
 var year = +today().slice(0,4);
 var form = { cat: state.categories[0].id, date: today() };
 
@@ -315,7 +329,7 @@ function cat(id){
   return cat('other');
 }
 function sum(list){ return list.reduce(function(a,e){ return a + e.amount; }, 0); }
-function inMonth(ym){ return state.entries.filter(function(e){ return e.date.slice(0,7) === ym; }); }
+function inMonth(ym){ return state.entries.filter(function(e){ return periodOf(e.date) === ym; }); }
 
 var toastTimer;
 function toast(msg){
@@ -357,7 +371,7 @@ function backupNudge(){
 }
 
 function viewAdd(){
-  var t = today(), ym = t.slice(0,7);
+  var t = today(), ym = periodOf(t);
   var m = inMonth(ym), d = m.filter(function(e){ return e.date === t; });
   var chips = state.categories.map(function(c){
     return '<label><input type="radio" name="cat" value="' + esc(c.id) + '"' + (c.id === form.cat ? ' checked' : '') + '><span>' + ico(c) + esc(c.name) + '</span></label>';
@@ -429,27 +443,27 @@ function dayList(list, limitDays){
 }
 
 function viewMonth(){
-  var list = inMonth(cursor), total = sum(list), nowYm = today().slice(0,7);
-  var p = cursor.split('-'), y = +p[0], mo = +p[1];
-  var span = cursor === nowYm ? new Date().getDate() : new Date(y, mo, 0).getDate();
+  var list = inMonth(cursor), total = sum(list), nowYm = periodOf(today());
+  var y = +cursor.slice(0,4);
+  var span = cursor === nowYm ? Math.round((new Date(today() + 'T00:00:00') - periodStart(cursor)) / 864e5) + 1 : periodDays(cursor);
   var html = '<div class="seg" role="tablist"><button type="button" data-view="month" aria-selected="true">Month</button><button type="button" data-view="year">Year</button></div>' + '<div class="monthnav"><button type="button" data-shift="-1" aria-label="Previous month">‹</button><strong>' + esc(monthName(cursor)) + '</strong>' +
     '<button type="button" data-shift="1" aria-label="Next month"' + (cursor >= nowYm ? ' disabled' : '') + '>›</button></div>';
   html += '<div class="hero"><div class="top"><span>Total spent</span><button type="button" class="pill" data-year="' + y + '">See ' + y + '</button></div><div class="big num"><span class="cur">' + esc(state.currency) + '</span>' + money(total) + '</div>' +
     '<div class="stats"><div class="stat"><b class="num">' + cur(Math.round(total / span)) + '</b>per day</div>' +
     '<div class="stat"><b class="num">' + list.length + '</b>' + (list.length === 1 ? 'entry' : 'entries') + '</div></div></div>';
-  if(!list.length) return html + '<div class="empty">Nothing logged for this month.</div>';
+  if(!list.length) return html + '<div class="empty">Nothing logged for this ' + (sd() === 1 ? 'month' : 'period') + '.</div>';
   return html + catCard(list, total, 'By category') + dayList(list);
 }
 
 function viewYear(){
-  var nowY = +today().slice(0,4);
-  var list = state.entries.filter(function(e){ return +e.date.slice(0,4) === year; });
+  var nowP = periodOf(today()), nowY = +nowP.slice(0,4);
+  var list = state.entries.filter(function(e){ return +periodOf(e.date).slice(0,4) === year; });
   var total = sum(list);
   var by = []; for(var i = 0; i < 12; i++) by.push(0);
-  list.forEach(function(e){ by[+e.date.slice(5,7) - 1] += e.amount; });
+  list.forEach(function(e){ by[+periodOf(e.date).slice(5,7) - 1] += e.amount; });
   var logged = by.filter(function(v){ return v > 0; }).length;
   var mx = Math.max.apply(null, by.concat([1]));
-  var curM = year === nowY ? new Date().getMonth() : -1;
+  var curM = year === nowY ? +nowP.slice(5,7) - 1 : -1;
   var top = by.indexOf(Math.max.apply(null, by));
   var labels = ['J','F','M','A','M','J','J','A','S','O','N','D'];
   var html = '<div class="seg" role="tablist"><button type="button" data-view="month">Month</button><button type="button" data-view="year" aria-selected="true">Year</button></div>' + '<div class="monthnav"><button type="button" data-yshift="-1" aria-label="Previous year">‹</button><strong>' + year + '</strong>' +
@@ -460,8 +474,8 @@ function viewYear(){
       var ym = year + '-' + pad(i + 1);
       return '<button type="button"' + (i === curM ? ' class="now"' : '') + (v ? ' data-month="' + ym + '"' : ' disabled') + ' aria-label="' + esc(monthName(ym)) + ': ' + cur(v) + '"><i style="height:' + Math.round(v / mx * 100) + '%"></i><span>' + labels[i] + '</span></button>';
     }).join('') + '</div>' +
-    '<div class="stats"><div class="stat"><b class="num">' + cur(logged ? Math.round(total / logged) : 0) + '</b>avg per month</div>' +
-    '<div class="stat"><b class="num">' + (total ? esc(new Date(year, top, 1).toLocaleDateString('en-GB',{month:'short'})) : '–') + '</b>highest month</div></div></div>';
+    '<div class="stats"><div class="stat"><b class="num">' + cur(logged ? Math.round(total / logged) : 0) + '</b>avg per ' + (sd() === 1 ? 'month' : 'period') + '</div>' +
+    '<div class="stat"><b class="num">' + (total ? esc(shortName(year + '-' + pad(top + 1))) : '–') + '</b>' + (sd() === 1 ? 'highest month' : 'highest period') + '</div></div></div>';
   if(!list.length) return html + '<div class="empty">Nothing logged in ' + year + '.</div>';
   html += catCard(list, total, 'By category');
   html += '<div class="entries">' + by.map(function(v, i){ return {v:v, i:i}; }).filter(function(o){ return o.v; }).reverse().map(function(o){
@@ -483,6 +497,9 @@ function viewSettings(){
       '<button class="btn primary block" type="button" data-act="exportJson">Export backup (JSON)</button>' +
       '<div class="btns"><button class="btn" type="button" data-act="exportCsv">Export CSV</button>' +
       '<label class="btn filebtn">Import backup<input type="file" id="importFile" accept=".json,application/json"></label></div></div>' +
+    '<div class="card"><h2>Tracking period</h2>' +
+      '<label class="field">Each period starts on day<select id="startDay">' + (function(){ var o = ''; for(var i = 1; i <= 28; i++) o += '<option value="' + i + '"' + (i === sd() ? ' selected' : '') + '>' + (i === 1 ? '1st (calendar month)' : i + (i === 21 ? 'st' : i === 2 || i === 22 ? 'nd' : i === 3 || i === 23 ? 'rd' : 'th')) + '</option>'; return o; })() + '</select></label>' +
+      '<div class="small muted">Current period: ' + esc(monthName(periodOf(today()))) + '. Home, Month, Year, the budget and the category limits all follow this. Pick your salary day to track pay to pay.</div></div>' +
     '<div class="card"><h2>Monthly budget</h2>' +
       '<label class="field">Total you plan to spend each month, ' + esc(state.currency) + '<input id="budget" inputmode="decimal" placeholder="No budget" autocomplete="off" value="' + (state.budget ? (state.budget/100).toFixed(2) : '') + '"></label>' +
       (state.budget ? (function(){ var a = limitsSum(), r = state.budget - a;
@@ -525,7 +542,7 @@ function download(blob, name){
   setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
 }
 function exportJson(){
-  var out = { app:'spendlog', version:1, exportedAt:new Date().toISOString(), theme:state.theme, budget:state.budget, currency:state.currency, categories:state.categories, entries:state.entries };
+  var out = { app:'spendlog', version:1, exportedAt:new Date().toISOString(), theme:state.theme, budget:state.budget, startDay:state.startDay, currency:state.currency, categories:state.categories, entries:state.entries };
   deliver('spendlog-backup-' + stamp() + '.json', JSON.stringify(out, null, 1), 'application/json');
 }
 function exportCsv(){
@@ -585,7 +602,7 @@ $('editDelete').onclick = function(){
 
 document.querySelector('nav').addEventListener('click', function(ev){
   var b = ev.target.closest('button[data-tab]'); if(!b) return;
-  tab = b.dataset.tab; if(tab === 'month') cursor = today().slice(0,7); if(tab === 'year') year = +today().slice(0,4); render();
+  tab = b.dataset.tab; if(tab === 'month') cursor = periodOf(today()); if(tab === 'year') year = +periodOf(today()).slice(0,4); render();
 });
 
 $('view').addEventListener('submit', function(ev){
@@ -620,6 +637,10 @@ $('view').addEventListener('change', function(ev){
     var c = cat(t.dataset.rename), n = t.value.trim();
     if(n) { c.name = n; save(); toast('Renamed'); } else t.value = c.name;
   }
+  else if(t.id === 'startDay'){
+    state.startDay = +t.value || 1; cursor = periodOf(today()); year = +cursor.slice(0,4); save(); render();
+    toast('Periods now run ' + monthName(periodOf(today())));
+  }
   else if(t.id === 'budget'){
     var bv = t.value.trim();
     if(!bv){ state.budget = null; save(); render(); toast('Monthly budget removed'); return; }
@@ -646,7 +667,7 @@ $('view').addEventListener('click', function(ev){
     var p = cursor.split('-'), d = new Date(+p[0], +p[1]-1 + (+t.dataset.shift), 1);
     cursor = d.getFullYear() + '-' + pad(d.getMonth()+1); render();
   }
-  else if(t.dataset.view){ if(t.dataset.view === 'month'){ if(String(year) !== cursor.slice(0,4)) cursor = year === +today().slice(0,4) ? today().slice(0,7) : year + '-12'; tab = 'month'; } else { year = +cursor.slice(0,4); tab = 'year'; } render(); }
+  else if(t.dataset.view){ if(t.dataset.view === 'month'){ if(String(year) !== cursor.slice(0,4)) cursor = year === +periodOf(today()).slice(0,4) ? periodOf(today()) : year + '-12'; tab = 'month'; } else { year = +cursor.slice(0,4); tab = 'year'; } render(); }
   else if(t.dataset.look){ state.theme = t.dataset.look; save(); applyTheme(); render(); }
   else if(t.dataset.yshift){ year += +t.dataset.yshift; render(); }
   else if(t.dataset.year){ year = +t.dataset.year; tab = 'year'; render(); }
